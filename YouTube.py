@@ -4,6 +4,7 @@ import os
 import re
 import argparse
 import difflib
+from collections import OrderedDict
 from SpotifyExport import Spotify
 from tqdm import tqdm
 from tqdm.contrib.concurrent import process_map, thread_map
@@ -14,10 +15,10 @@ path = os.path.dirname(os.path.realpath(__file__)) + os.sep
 
 class YTMusicTransfer:
     def __init__(self):
-        self.api = YTMusic('headers_auth.json')
+        self.api = YTMusic(settings['youtube']['headers'], settings['youtube']['user_id'])
 
-    def create_playlist(self, name, info, privacy="PRIVATE"):
-        return self.api.create_playlist(name, info, privacy)
+    def create_playlist(self, name, info, privacy="PRIVATE", tracks=None):
+        return self.api.create_playlist(name, info, privacy, video_ids=tracks)
 
     def get_best_fit_song_id(self, results, song):
         match_score = {}
@@ -36,20 +37,21 @@ class YTMusicTransfer:
                 titleSplit = title.split('-')
                 if len(titleSplit) == 2:
                     title = titleSplit[1]
+                artists = res['artist']
+            else:
+                try:
+                    artists = ' '.join([a['name'] for a in res['artists']])
+                except:
+                    return None
 
             title_score[res['videoId']] = difflib.SequenceMatcher(a=title.lower(), b=song['name'].lower()).ratio()
 
-            # import pdb; pdb.set_trace()
-            if not res.get("artist"):
-                res["artist"] = list(res["artists"][0].values())[0]
-            # except:
-            #     import pdb; pdb.set_trace()
             scores = [durationMatch * 5, title_score[res['videoId']],
-                      difflib.SequenceMatcher(a=res['artist'].lower(), b=song['artist'].lower()).ratio()]
+                      difflib.SequenceMatcher(a=artists.lower(), b=song['artist'].lower()).ratio()]
 
             #add album for songs only
-            if res['resultType'] == 'song' and 'album' in res:
-                scores.append(difflib.SequenceMatcher(a=res['album']["name"].lower(), b=song['album'].lower()).ratio())
+            if res['resultType'] == 'song' and res['album'] is not None:
+                scores.append(difflib.SequenceMatcher(a=res['album']['name'].lower(), b=song['album'].lower()).ratio())
 
             match_score[res['videoId']] = sum(scores) / (len(scores) + 1) * max(1, int(res['resultType'] == 'song') * 1.5)
 
@@ -70,9 +72,12 @@ class YTMusicTransfer:
             targetSong = self.get_best_fit_song_id(result, song)
             return targetSong
 
-    def search_songs(self, tracks):
-        video_ids = thread_map(self.search_song, list(tracks))
-        video_ids = [x for x in video_ids if video_ids is not None]
+    def search_songs(self, tracks, parallel=True):
+        if parallel:
+            video_ids = thread_map(self.search_song, list(tracks))
+        else:
+            video_ids = [self.search_song(x) for x in list(tracks)]
+        video_ids = [x for x in video_ids if x is not None]
 
         # videoIds = []
         # songs = list(tracks)
@@ -100,10 +105,11 @@ class YTMusicTransfer:
         return video_ids
 
     def add_playlist_items(self, playlistId, videoIds):
+        videoIds = OrderedDict.fromkeys(videoIds)
         self.api.add_playlist_items(playlistId, videoIds)
 
     def get_playlist_id(self, name):
-        pl = self.api.get_library_playlists()
+        pl = self.api.get_library_playlists(10000)
         try:
             playlist = next(x for x in pl if x['title'].find(name) != -1)['playlistId']
             return playlist
@@ -111,12 +117,12 @@ class YTMusicTransfer:
             raise Exception("Playlist title not found in playlists")
 
     def remove_songs(self, playlistId):
-        items = self.api.get_playlist(playlistId)
+        items = self.api.get_playlist(playlistId, 10000)['tracks']
         if len(items) > 0:
-            self.api.remove_playlist_items(playlistId, items["tracks"])
+            self.api.remove_playlist_items(playlistId, items)
 
     def remove_playlists(self, pattern):
-        playlists = self.api.get_playlists()
+        playlists = self.api.get_library_playlists(10000)
         p = re.compile("{0}".format(pattern))
         matches = [pl for pl in playlists if p.match(pl['title'])]
         print("The following playlists will be removed:")
@@ -140,7 +146,7 @@ def get_args():
     parser.add_argument("-d", "--date", action='store_true', help="Append the current date to the playlist name")
     parser.add_argument("-p", "--public", action='store_true', help="Make the playlist public. Default: private")
     parser.add_argument("-r", "--remove", action='store_true', help="Remove playlists with specified regex pattern.")
-    #parser.add_argument("-a", "--all", action='store_true', help="Transfer all public playlists of the specified user (Spotify User ID).")
+    parser.add_argument("-a", "--all", action='store_true', help="Transfer all public playlists of the specified user (Spotify User ID).")
     return parser.parse_args()
 
 
@@ -186,6 +192,25 @@ def one():
     args = get_args()
     ytmusic = YTMusicTransfer()
 
+    if args.all:
+        s = Spotify()
+        pl = s.getUserPlaylists(args.playlist)
+        print(str(len(pl)) + " playlists found. Starting transfer...")
+        count = 1
+        for p in pl:
+            print("Playlist " + str(count) + ": " + p['name'])
+            count = count + 1
+            try:
+                playlist = Spotify().getSpotifyPlaylist(p['external_urls']['spotify'])
+                videoIds = ytmusic.search_songs(playlist['tracks'])
+                playlist_id = ytmusic.create_playlist(p['name'], p['description'],
+                                                    'PUBLIC' if args.public else 'PRIVATE',
+                                                    videoIds)
+                print(playlist_id)
+            except Exception as ex:
+                print("Could not transfer playlist " + p['name'] + ". Exception" + str(ex))
+        return
+
     if args.remove:
         ytmusic.remove_playlists(args.playlist)
         return
@@ -213,7 +238,8 @@ def one():
         playlistId = ytmusic.create_playlist(name, info, 'PUBLIC' if args.public else 'PRIVATE')
         ytmusic.add_playlist_items(playlistId, videoIds)
 
-        print("Success: created playlist \"" + name + "\"")
+        print("Success: created playlist \"" + name + "\"\n" +
+              "https://music.youtube.com/playlist?list=" + playlistId)
 
 
 if __name__ == "__main__":
