@@ -3,6 +3,7 @@ from datetime import datetime
 import os
 import re
 import argparse
+from retrying import retry
 import difflib
 from collections import OrderedDict
 from SpotifyExport import Spotify
@@ -27,22 +28,23 @@ class YTMusicTransfer:
             if res['resultType'] not in ['song', 'video']:
                 continue
 
-            durationItems = res['duration'].split(':')
-            duration = int(durationItems[0]) * 60 + int(durationItems[1])
+            try:
+                durationItems = res['duration'].split(':')
+            except AttributeError as e:
+                print(e)
+                return None
+            if type(durationItems[0]) == str:
+                duration = 180
+            else:
+                duration = int(durationItems[0]) * 60 + int(durationItems[1])
             durationMatch = 1 - abs(duration - song['duration']) * 2 / song['duration']
 
             title = res['title']
-            # for videos,
-            if res['resultType'] == 'video':
-                titleSplit = title.split('-')
-                if len(titleSplit) == 2:
-                    title = titleSplit[1]
-                artists = res['artist']
-            else:
-                try:
-                    artists = ' '.join([a['name'] for a in res['artists']])
-                except:
-                    return None
+
+            try:
+                artists = ' '.join([a['name'] for a in res['artists']])
+            except:
+                return None
 
             title_score[res['videoId']] = difflib.SequenceMatcher(a=title.lower(), b=song['name'].lower()).ratio()
 
@@ -64,13 +66,23 @@ class YTMusicTransfer:
     def search_song(self, song):
         query = song['artist'] + ' ' + song['name']
         query = query.replace(" &", "")
-        result = self.api.search(query)
+        try:
+            result = self.api.search(query)
+        except IndexError as e:
+            print(e)
+            print("Issue with current version of ytm")
+            result = ""
+
         if len(result) == 0:
             print("could not find " + query)
             return None
         else:
-            targetSong = self.get_best_fit_song_id(result, song)
-            return targetSong
+            try:
+                targetSong = self.get_best_fit_song_id(result, song)
+                return targetSong
+            except:
+                return None
+
 
     def search_songs(self, tracks, parallel=True):
         if parallel:
@@ -78,30 +90,6 @@ class YTMusicTransfer:
         else:
             video_ids = [self.search_song(x) for x in list(tracks)]
         video_ids = [x for x in video_ids if x is not None]
-
-        # videoIds = []
-        # songs = list(tracks)
-        # notFound = list()
-        # for i, song in tqdm(enumerate(songs), total =len(songs)):
-        #     query = song['artist'] + ' ' + song['name']
-        #     query = query.replace(" &", "")
-        #     result = self.api.search(query)
-        #     if len(result) == 0:
-        #         notFound.append(query)
-        #     else:
-        #         targetSong = self.get_best_fit_song_id(result, song)
-        #         if targetSong is None:
-        #             notFound.append(query)
-        #         else:
-        #             videoIds.append(targetSong)
-
-            # if i > 0 and i % 10 == 0:
-            #     print(str(i) + ' searched')
-
-        # with open(path + 'noresults_youtube.txt', 'w', encoding="utf-8") as f:
-        #     f.write("\n".join(notFound))
-        #     f.close()
-        #
         return video_ids
 
     def add_playlist_items(self, playlistId, videoIds):
@@ -121,10 +109,15 @@ class YTMusicTransfer:
         if len(items) > 0:
             self.api.remove_playlist_items(playlistId, items)
 
-    def remove_playlists(self, pattern):
+    def remove_playlists(self, pattern, force=False):
         playlists = self.api.get_library_playlists(10000)
         p = re.compile("{0}".format(pattern))
         matches = [pl for pl in playlists if p.match(pl['title'])]
+        if force:
+            print("\n".join([pl['title'] for pl in matches]))
+            [self.api.delete_playlist(pl['playlistId']) for pl in matches]
+            print(str(len(matches)) + " playlists deleted.")
+            return
         print("The following playlists will be removed:")
         print("\n".join([pl['title'] for pl in matches]))
         print("Please confirm (y/n):")
@@ -150,6 +143,15 @@ def get_args():
     return parser.parse_args()
 
 
+@retry(wait_exponential_multiplier=1000, wait_exponential_max=10000)
+def find_and_delete(ytmusic, gpm_playlist_name, playlist):
+    playlistId = ytmusic.get_playlist_id(gpm_playlist_name)
+
+    ytmusic.remove_playlists(gpm_playlist_name, force=True)
+
+    playlistId = ytmusic.create_playlist(gpm_playlist_name, playlist["description"], 'PRIVATE')
+
+
 def update_one(spotify_link, gpm_playlist_name):
     ytmusic = YTMusicTransfer()
     try:
@@ -158,26 +160,37 @@ def update_one(spotify_link, gpm_playlist_name):
         print("Could not get Spotify playlist. Please check the playlist link.\n Error: " + repr(ex))
         return
 
-    try:
-        playlistId = ytmusic.get_playlist_id(gpm_playlist_name)
-        ytmusic.remove_songs(playlistId)
-    except Exception as e:
-        print(e)
-        print(f"No playlist {gpm_playlist_name} found. Adding...")
-        playlistId = ytmusic.create_playlist(gpm_playlist_name, playlist["description"], 'PRIVATE')
+    date = " " + datetime.today().strftime('%m/%d/%Y')
+    playlist["description"] += f" | Updated : {date}"
+
+    playlist_id = find_and_delete( ytmusic, gpm_playlist_name, playlist)
+    # try:
+    #     playlist_id = find_and_delete( ytmusic, gpm_playlist_name, playlist)
+    #     # ytmusic.remove_songs(playlistId)
+    # except Exception as e:
+        # print(e)
+    print(f"No playlist {gpm_playlist_name} found. Adding...")
+    playlistId = ytmusic.create_playlist(gpm_playlist_name, playlist["description"], 'PRIVATE')
     videoIds = ytmusic.search_songs(playlist['tracks'])
     ytmusic.add_playlist_items(playlistId, videoIds)
 
 def multiple():
     playlists = {
-    "https://open.spotify.com/playlist/37i9dQZF1DX4dyzvuaRJ0n" : "mint",
-    "https://open.spotify.com/playlist/37i9dQZF1DX2L0iB23Enbq" : "TikTok Hits",
-    "https://open.spotify.com/playlist/37i9dQZF1DWSJHnPb1f0X3": "Cardio (Spotify)",
-    "https://open.spotify.com/playlist/37i9dQZF1DX4JAvHpjipBk": "New Music Friday (Spotify)",
-    "https://open.spotify.com/playlist/37i9dQZF1DX8AliSIsGeKd" : "Electronic Rising",
-    "https://open.spotify.com/playlist/37i9dQZF1DWYs83FtTMQFw" : "Hot Rhythmic",
-    "https://open.spotify.com/playlist/37i9dQZF1DX4WYpdgoIcn6" : "Chill Hits",
-    "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M" : "Today's Top Hits (Spotify)"
+    "https://open.spotify.com/playlist/37i9dQZF1DX4dyzvuaRJ0n" : "mint Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DX2L0iB23Enbq" : "TikTok Hits Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DWSJHnPb1f0X3": "Cardio Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DX4JAvHpjipBk": "New Music Friday Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DX8AliSIsGeKd" : "Electronic Rising Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DWYs83FtTMQFw" : "Hot Rhythmic Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DX4WYpdgoIcn6" : "Chill Hits Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M" : "Todays Top Hits Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DX97SIuADeA1Y" : "Slap Spotify",
+    "https://open.spotify.com/playlist/4Mq1gHg3rjwjHt46cbjR67" : "Car Vybes",
+    "https://open.spotify.com/playlist/37i9dQZF1DX2L0iB23Enbq" : "Viral Hits Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DWXhcuQw7KIeM": "Northern Spirits",
+    "https://open.spotify.com/playlist/1eAogmcU3ahhhUpWUwPzF3?si=e1b631d5d2174c86":"Guns"
+    # "https://open.spotify.com/playlist/7bd0Rj9wpTo1d218WFLWKD" : "That Emo Life",
+    # "https://open.spotify.com/playlist/1qsvq3x0bPOfpYobipClVu" : "Mikael",
      }
     for spotify_link, gpm_playlist_name in tqdm(playlists.items()):
         tqdm.write("Playlist: " + gpm_playlist_name)
@@ -185,7 +198,18 @@ def multiple():
 
         tqdm.write("Finished " + gpm_playlist_name)
 
+def delete_playlists():
+    playlists = [
+        "mint"
+    ]
+    for gpm_playlist_name in tqdm(playlists):
+        tqdm.write("Playlist: " + gpm_playlist_name)
+        ytmusic = YTMusicTransfer()
+        ytmusic.remove_playlists(gpm_playlist_name)
+        tqdm.write("Finished " + gpm_playlist_name)
+
 def main():
+    # delete_playlists()
     multiple()
 
 def one():
@@ -224,8 +248,11 @@ def one():
         print("Could not get Spotify playlist. Please check the playlist link.\n Error: " + repr(ex))
         return
 
+    date = " " + datetime.today().strftime('%m/%d/%Y')
     name = args.name + date if args.name else playlist['name'] + date
     info = playlist['description'] if (args.info is None) else args.info
+    info += f"Updated : {date}"
+
 
     if args.update:
         playlistId = ytmusic.get_playlist_id(args.update)

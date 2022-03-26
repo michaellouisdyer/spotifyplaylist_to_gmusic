@@ -63,10 +63,16 @@ class GoogleMusic:
 
         return max(match_score, key=match_score.get)
 
-    def remove_playlists(self, pattern):
+    def remove_playlists(self, pattern, force=False):
         pl = self.api.get_all_playlists()
         p = re.compile("{0}".format(pattern))
         matches = [song for song in pl if p.match(song['name'])]
+        if force:
+            print("\n".join([song['name'] for song in matches]))
+            [self.api.delete_playlist(song['id']) for song in matches]
+            print(str(len(matches)) + " playlists deleted.")
+            return
+
         print("The following playlists will be removed:")
         print("\n".join([song['name'] for song in matches]))
         print("Please confirm (y/n):")
