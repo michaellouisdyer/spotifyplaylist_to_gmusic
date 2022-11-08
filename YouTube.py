@@ -164,11 +164,11 @@ def update_one(spotify_link, gpm_playlist_name):
     playlist["description"] += f" | Updated : {date}"
 
     playlist_id = find_and_delete( ytmusic, gpm_playlist_name, playlist)
-    # try:
-    #     playlist_id = find_and_delete( ytmusic, gpm_playlist_name, playlist)
-    #     # ytmusic.remove_songs(playlistId)
-    # except Exception as e:
-        # print(e)
+    try:
+        playlist_id = find_and_delete( ytmusic, gpm_playlist_name, playlist)
+        # ytmusic.remove_songs(playlistId)
+    except Exception as e:
+        print(e)
     print(f"No playlist {gpm_playlist_name} found. Adding...")
     playlistId = ytmusic.create_playlist(gpm_playlist_name, playlist["description"], 'PRIVATE')
     videoIds = ytmusic.search_songs(playlist['tracks'])
@@ -176,6 +176,7 @@ def update_one(spotify_link, gpm_playlist_name):
 
 def multiple():
     playlists = {
+    "https://open.spotify.com/playlist/1Fw5yDDj2XWTPawopGsPf6" : "HS Reunion",
     "https://open.spotify.com/playlist/37i9dQZF1DX4dyzvuaRJ0n" : "mint Spotify",
     "https://open.spotify.com/playlist/37i9dQZF1DX2L0iB23Enbq" : "TikTok Hits Spotify",
     "https://open.spotify.com/playlist/37i9dQZF1DWSJHnPb1f0X3": "Cardio Spotify",
