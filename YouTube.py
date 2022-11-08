@@ -40,14 +40,16 @@ class YTMusicTransfer:
             durationMatch = 1 - abs(duration - song['duration']) * 2 / song['duration']
 
             title = res['title']
-
-            try:
+            # for videos,
+            if res['resultType'] == 'video':
+                titleSplit = title.split('-')
+                if len(titleSplit) == 2:
+                    title = titleSplit[1]
+                artists = res['artist']
+            else:
                 artists = ' '.join([a['name'] for a in res['artists']])
-            except:
-                return None
 
             title_score[res['videoId']] = difflib.SequenceMatcher(a=title.lower(), b=song['name'].lower()).ratio()
-
             scores = [durationMatch * 5, title_score[res['videoId']],
                       difflib.SequenceMatcher(a=artists.lower(), b=song['artist'].lower()).ratio()]
 
