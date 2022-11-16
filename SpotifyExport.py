@@ -36,7 +36,7 @@ class Spotify:
         more = len(results['tracks']['items']) == 100
         while more:
             items = self.api.playlist_tracks(playlistId, offset = count * 100, limit=100)
-            print('requested from ' + str(count * 100))
+            print('requested spotify results up to ' + str(count * 100))
             tracks += self.build_results(items)
             more = len(items["items"]) == 100
             count = count + 1

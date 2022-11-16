@@ -41,12 +41,12 @@ class YTMusicTransfer:
 
             title = res['title']
             # for videos,
-            if res['resultType'] == 'video':
-                titleSplit = title.split('-')
-                if len(titleSplit) == 2:
-                    title = titleSplit[1]
-                artists = res['artist']
-            else:
+            # if res['resultType'] == 'video':
+            titleSplit = title.split('-')
+            if len(titleSplit) == 2:
+                title = titleSplit[1]
+            artists = res.get('artist')
+            if not artists:
                 artists = ' '.join([a['name'] for a in res['artists']])
 
             title_score[res['videoId']] = difflib.SequenceMatcher(a=title.lower(), b=song['name'].lower()).ratio()
@@ -82,7 +82,9 @@ class YTMusicTransfer:
             try:
                 targetSong = self.get_best_fit_song_id(result, song)
                 return targetSong
-            except:
+            except Exception as e:
+                print("error getting song fit")
+                print(e)
                 return None
 
 
@@ -145,14 +147,20 @@ def get_args():
     return parser.parse_args()
 
 
-@retry(wait_exponential_multiplier=1000, wait_exponential_max=10000)
+# @retry(wait_exponential_multiplier=1000, wait_exponential_max=10000)
 def find_and_delete(ytmusic, gpm_playlist_name, playlist):
-    playlistId = ytmusic.get_playlist_id(gpm_playlist_name)
+    try:    
+        playlistId = ytmusic.get_playlist_id(gpm_playlist_name)
+        ytmusic.remove_playlists(gpm_playlist_name, force=True)
+    except Exception as e:
+        print(e)
+        print("Continuing...")
+    print(f"Found playlist {gpm_playlist_name}")
 
-    ytmusic.remove_playlists(gpm_playlist_name, force=True)
 
+    print(f"Creating {gpm_playlist_name}")
     playlistId = ytmusic.create_playlist(gpm_playlist_name, playlist["description"], 'PRIVATE')
-
+    return playlistId
 
 def update_one(spotify_link, gpm_playlist_name):
     ytmusic = YTMusicTransfer()
@@ -165,21 +173,20 @@ def update_one(spotify_link, gpm_playlist_name):
     date = " " + datetime.today().strftime('%m/%d/%Y')
     playlist["description"] += f" | Updated : {date}"
 
-    playlist_id = find_and_delete( ytmusic, gpm_playlist_name, playlist)
     try:
         playlist_id = find_and_delete( ytmusic, gpm_playlist_name, playlist)
+        videoIds = ytmusic.search_songs(playlist['tracks'])
+        ytmusic.add_playlist_items(playlist_id, videoIds)
         # ytmusic.remove_songs(playlistId)
     except Exception as e:
         print(e)
-    print(f"No playlist {gpm_playlist_name} found. Adding...")
-    playlistId = ytmusic.create_playlist(gpm_playlist_name, playlist["description"], 'PRIVATE')
-    videoIds = ytmusic.search_songs(playlist['tracks'])
-    ytmusic.add_playlist_items(playlistId, videoIds)
 
 def multiple():
     playlists = {
-    "https://open.spotify.com/playlist/1Fw5yDDj2XWTPawopGsPf6" : "HS Reunion",
+    # "https://open.spotify.com/playlist/1Fw5yDDj2XWTPawopGsPf6" : "HS Reunion",
     "https://open.spotify.com/playlist/37i9dQZF1DX4dyzvuaRJ0n" : "mint Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DX5kjCvsC5isB" : "Fierce Femmes Spotify",
+    "https://open.spotify.com/playlist/37i9dQZF1DXaWgNWdGsjlE" : "Sludge Spotify",
     "https://open.spotify.com/playlist/37i9dQZF1DX2L0iB23Enbq" : "TikTok Hits Spotify",
     "https://open.spotify.com/playlist/37i9dQZF1DWSJHnPb1f0X3": "Cardio Spotify",
     "https://open.spotify.com/playlist/37i9dQZF1DX4JAvHpjipBk": "New Music Friday Spotify",
